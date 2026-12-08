@@ -4,10 +4,10 @@ graphics.off()
 {
   library(ggplot2)
   library(tidyverse)
-  library(effectsize) # rank_biserial()
-  library(overlapping) # overlap(), boot.overlap()
   library(DescTools)
+  library(overlapping)
   library(cowplot)
+  library(patchwork)
   library(ggh4x)
   library(car)
 }
@@ -15,56 +15,27 @@ graphics.off()
 # READ IN THE DATA, COMBINE, AND EDIT: ####
 # ==================================== #
 
-linear <- read.csv("./Data/Final_data/Linear_truth_comparison_metrics.csv")
-non <- read.csv("./Data/Final_data/Non_linear_truth_comparison_metrics.csv")
-semi <- read.csv(
-  "./Data/Final_data/Semi_non_linear_truth_comparison_metrics.csv"
-)
-
-# Combine the three data frames into one and edit the sim column to be more descriptive:
-metrics <- rbind(linear, semi, non) |>
-  dplyr::mutate(
-    sim_mod_id = paste0(sim, "_", mod_id),
-    sim = dplyr::case_when(
-      sim == "L" ~ "Linear",
-      sim == "SNL" ~ "Semi-Linear",
-      sim == "NL" ~ "Non-Linear"
-    ),
-    sim = factor(sim, levels = c("Linear", "Semi-Linear", "Non-Linear"))
+{
+  linear <- read.csv("./Data/Final_data/Linear_truth_comparison_metrics.csv")
+  non <- read.csv("./Data/Final_data/Non_linear_truth_comparison_metrics.csv")
+  semi <- read.csv(
+    "./Data/Final_data/Semi_non_linear_truth_comparison_metrics.csv"
   )
 
-rm(linear, semi, non)
+  # Combine the three data frames into one and edit the sim column to be more descriptive:
+  metrics <- rbind(linear, semi, non) |>
+    dplyr::mutate(
+      sim_mod_id = paste0(sim, "_", mod_id),
+      sim = dplyr::case_when(
+        sim == "L" ~ "Linear",
+        sim == "SNL" ~ "Semi-Linear",
+        sim == "NL" ~ "Non-Linear"
+      ),
+      sim = factor(sim, levels = c("Linear", "Semi-Linear", "Non-Linear"))
+    )
 
-
-# Create a list of data frames, one for each metric, in wide format (LR and RF values side by side)
-# ------------------------------------------------------------------------------------------------- #
-
-# Define the metrics and simulation levels to loop over
-metric_names <- c("rmse", "bias", "cor") # add "auc", "tss" here once computed
-sim_levels <- c("Linear", "Semi-Linear", "Non-Linear") # ORDER MATTERS for the trend test
-
-# Create a list to hold the wide-format data frames
-wide_list <- list()
-
-# Loop over each metric and create a wide-format data frame for it
-for (m in metric_names) {
-  lr_sub <- metrics[
-    metrics$mod_type == "Logistic Regression",
-    c("sim", "sim_mod_id", m)
-  ]
-  rf_sub <- metrics[metrics$mod_type == "Random Forest", c("sim_mod_id", m)]
-
-  names(lr_sub)[3] <- "lr_val"
-  names(rf_sub)[2] <- "rf_val"
-
-  merged <- merge(lr_sub, rf_sub, by = "sim_mod_id")
-  merged$diff <- merged$rf_val - merged$lr_val # positive = RF had the higher value
-
-  wide_list[[m]] <- merged
+  rm(linear, semi, non)
 }
-
-rm(lr_sub, rf_sub, merged, m)
-
 
 # ======================================================================================================== #
 # ======================================================================================================== #
@@ -73,8 +44,10 @@ rm(lr_sub, rf_sub, merged, m)
 # OVERLAP TEST: ####
 # ============= #
 
+sim_levels <- unique(metrics$sim)
+
+# Create an empty data frame to store the results of the overlap test
 results_overlap <- data.frame(
-  metric = character(),
   sim = character(),
   overlap_estimate = numeric(),
   overlap_ci_low = numeric(),
@@ -82,15 +55,18 @@ results_overlap <- data.frame(
   stringsAsFactors = FALSE
 )
 
-for (m in metric_names) {
-  cat("Calculating overlap for metric: ", m, "\n")
-  dat <- wide_list[[m]]
+{
+  set.seed(3791)
 
   for (s in sim_levels) {
-    cat("  Simulation: ", s, "\n")
+    cat("Calculating RMSE overlap for simulation: ", s, "\n")
 
-    sub <- dat[dat$sim == s, ]
-    ov_input <- list(LR = sub$lr_val, RF = sub$rf_val)
+    sub <- metrics[metrics$sim == s, ]
+
+    lr_rmse <- sub$rmse[sub$mod_type == "Logistic Regression"]
+    rf_rmse <- sub$rmse[sub$mod_type == "Random Forest"]
+
+    ov_input <- list(LR = lr_rmse, RF = rf_rmse)
 
     ov_est <- overlap(ov_input)$OV
     boot_out <- boot.overlap(ov_input, B = 1000)
@@ -99,9 +75,8 @@ for (m in metric_names) {
     results_overlap <- rbind(
       results_overlap,
       data.frame(
-        metric = m,
         sim = s,
-        overlap_estimate = ov_est,
+        overlap_estimate = unname(ov_est),
         overlap_ci_low = unname(ci[1]),
         overlap_ci_high = unname(ci[2])
       )
@@ -111,947 +86,490 @@ for (m in metric_names) {
 
 print(results_overlap)
 
-rm(m, dat, s, sub, ov_input, ov_est, boot_out, ci)
+rm(s, sub, lr_rmse, rf_rmse, ov_input, ov_est, boot_out, ci)
+
 
 # ------------------------------------------------------------------------------------------------------- #
 
-# Graphing the overlap results:
+# ============================= #
+# GRAPHING THE OVERLAP RESULTS: ####
+# ============================= #
 
-mod_names <- c("Logistic Regression", "Random Forest")
+sim_order <- c("Linear", "Semi-Linear", "Non-Linear")
 
-for (n in mod_names) {
-  df <- metrics[metrics$mod_type == n, ]
+# Headings: simulation name + overlap estimate [95% CI] as %
+ov_lab <- paste0(
+  results_overlap$sim,
+  "\n(OV = ",
+  sprintf("%.1f", results_overlap$overlap_estimate * 100),
+  "% [",
+  sprintf("%.1f", results_overlap$overlap_ci_low * 100),
+  ", ",
+  sprintf("%.1f", results_overlap$overlap_ci_high * 100),
+  "%])"
+)
+names(ov_lab) <- results_overlap$sim
 
-  for (m in metric_names) {
-    plot <- ggplot(df, aes(x = .data[[m]], color = sim)) +
-      geom_density(linewidth = 1.2) +
-      geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7) +
-      scale_color_manual(
-        name = "Simulation",
-        values = c(
-          "Linear" = "#6a040f",
-          "Semi-Linear" = "#dc2f02",
-          "Non-Linear" = "#faa307"
-        )
-      ) +
-      labs(x = m, y = "Density") +
-      theme_classic() +
-      theme(
-        # legend.position = c(0.2, 0.2),
-        legend.title = element_text(size = 11, face = "bold"),
-        legend.text = element_text(size = 10, face = "bold"),
-        panel.grid = element_blank(),
-        axis.line = element_line(linewidth = 1),
-        axis.title.x = element_text(size = 12, face = "bold"),
-        axis.title.y = element_text(size = 12, face = "bold"),
-        axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-        axis.text.x = element_text(size = 12, colour = "black")
-      )
+x_lim <- range(metrics$rmse, na.rm = TRUE) # same x-axis for every panel
 
-    ggsave(
-      paste0("./Data/Figures/Density_Plots/", n, "_", m, "_density_plot.png"),
-      plot,
-      width = 16,
-      height = 12,
-      units = "cm",
-      dpi = 300
+model_cols <- c(
+  "Logistic Regression" = "#3A8C5C",
+  "Random Forest" = "#1F3A5F"
+)
+
+overlap_plots <- list()
+
+for (s in sim_order) {
+  overlap_plots[[s]] <- ggplot(
+    metrics[metrics$sim == s, ],
+    aes(x = rmse, colour = mod_type)
+  ) +
+    geom_density(linewidth = 1.2, key_glyph = "path") +
+    scale_x_continuous(limits = x_lim) +
+    scale_colour_manual(values = model_cols, name = "Model") +
+    labs(title = ov_lab[s], x = "RMSE", y = "Density") +
+    theme_classic(base_size = 14) +
+    theme(
+      plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+      axis.title = element_text(face = "bold"),
+      axis.text = element_text(colour = "black"),
+      axis.line = element_line(linewidth = 0.8),
+      legend.title = element_text(face = "bold"),
+      legend.text = element_text(face = "bold")
     )
-  }
 }
 
+p_overlap <- wrap_plots(overlap_plots, nrow = 1) +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = "A") &
+  theme(
+    legend.position = "bottom",
+    plot.tag = element_text(size = 16, face = "bold"),
+    plot.margin = margin(5.5, 15, 5.5, 5.5)
+  )
 
-rf_data <- metrics[metrics$mod_type == "Logistic Regression", ]
+p_overlap
 
-ggplot(rf_data, aes(x = rmse, color = sim)) +
-  geom_density(linewidth = 1.2) +
-  geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7) +
-  scale_color_manual(
-    name = "Simulation",
-    values = c(
-      "Linear" = "#6a040f",
-      # "Random Forest" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-      # "Logistic Regression" = "#faa307"
-    )
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic()
+ggsave(
+  "./Data/Figures/Final_figures/overlap_rmse_plot.png",
+  p_overlap,
+  width = 14,
+  height = 5,
+  dpi = 300
+)
 
-rf_data <- metrics[metrics$sim == "Non-Linear", ]
+rm(s, x_lim, model_cols, overlap_plots)
 
-ggplot(rf_data, aes(x = rmse, color = mod_type)) +
-  geom_density(linewidth = 1.2, key_glyph = "path") +
-  geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7, show.legend = FALSE) +
-  scale_color_manual(
-    name = "Model",
-    values = c(
-      # "Linear" = "#6a040f",
-      "Random Forest" = "#6a040f",
-      # "Semi-Linear" = "#dc2f02",
-      # "Non-Linear" = "#faa307"
-      "Logistic Regression" = "#faa307"
-    )
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic()
 
 # ======================================================================================================== #
 # ======================================================================================================== #
 
-for (i in metric_names) {
-  if (i == "rmse") {
-    x_label <- "RMSE"
-  } else if (i == "bias") {
-    x_label <- "Bias"
-  } else if (i == "cor") {
-    x_label <- "Correlation"
-  } else {
-    x_label <- i
+# ================================ #
+# PAIRWISE (PER-DATASET) COMPARISON: RMSE ####
+# ================================ #
+
+# Pairs LR and RF on the same dataset (sim_mod_id), diff = RF - LR
+#   - RMSE: negative diff = RF better
+
+{
+  lr_rmse <- metrics[
+    metrics$mod_type == "Logistic Regression",
+    c("sim", "sim_mod_id", "rmse")
+  ]
+  rf_rmse <- metrics[
+    metrics$mod_type == "Random Forest",
+    c("sim", "sim_mod_id", "rmse")
+  ]
+
+  names(lr_rmse)[names(lr_rmse) == "rmse"] <- "lr_val"
+  names(rf_rmse)[names(rf_rmse) == "rmse"] <- "rf_val"
+
+  rmse_wide <- merge(lr_rmse, rf_rmse, by = c("sim", "sim_mod_id"))
+
+  if (nrow(rmse_wide) != nrow(lr_rmse) || nrow(rmse_wide) != nrow(rf_rmse)) {
+    warning(
+      "Not every dataset has both an LR and RF fit - check sim_mod_id pairing"
+    )
   }
 
-  plot <- ggplot(metrics, aes(x = .data[[i]], colour = mod_type)) +
-    geom_density(linewidth = 1.2, key_glyph = "path") +
-    # geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7, show.legend = FALSE) +
-    scale_color_manual(
-      name = "Model",
-      values = c(
-        "Random Forest" = "#1B3A5C",
-        "Logistic Regression" = "#3f8d5d"
-      )
+  rmse_wide$diff <- rmse_wide$rf_val - rmse_wide$lr_val
+  rmse_wide$rf_better <- rmse_wide$diff < 0
+}
+
+pairwise_rmse <- data.frame(
+  sim = character(),
+  n_datasets = integer(),
+  n_rf_better = integer(),
+  pct_rf_better = numeric(),
+  binom_ci_low = numeric(),
+  binom_ci_high = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (s in sim_levels) {
+  x <- rmse_wide$rf_better[rmse_wide$sim == s]
+  x <- x[!is.na(x)]
+
+  n_total <- length(x)
+  n_rf <- sum(x)
+
+  # Exact binomial (Clopper-Pearson) CI
+  binom_ci <- 100 * binom.test(n_rf, n_total)$conf.int
+
+  pairwise_rmse <- rbind(
+    pairwise_rmse,
+    data.frame(
+      sim = s,
+      n_datasets = n_total,
+      n_rf_better = n_rf,
+      pct_rf_better = round(100 * n_rf / n_total, 1),
+      binom_ci_low = round(binom_ci[1], 1),
+      binom_ci_high = round(binom_ci[2], 1)
+    )
+  )
+}
+
+cat("\n==== Pairwise comparison: RMSE ====\n")
+print(pairwise_rmse, row.names = FALSE)
+
+rm(lr_rmse, rf_rmse, s, x)
+
+# ======================================================================================================== #
+# ======================================================================================================== #
+
+# ======================================================= #
+# EFFECT SIZES ACROSS LINEARITY LEVELS: CALCULATIONS ####
+# ======================================================= #
+
+# Needs the pairwise section to have been run first:
+#   rmse_wide with columns sim, diff (RF - LR) and rf_better (TRUE/FALSE).
+# Also uses sim_levels from earlier in the script.
+#
+# Two effect sizes per simulation (RMSE only):
+#   1. % of datasets where RF did better, with exact binomial 95% CI
+#   2. Median paired difference (RF - LR), with bootstrapped 95% CI
+
+B <- 1000 # number of bootstrap resamples
+set.seed(3791)
+
+pct_lab <- "% datasets RF better"
+diff_lab <- "Median paired difference"
+
+effect_rows <- list()
+i <- 1
+
+for (s in sim_levels) {
+  keep <- rmse_wide$sim == s & !is.na(rmse_wide$rf_better)
+  x <- rmse_wide$rf_better[keep]
+  d <- rmse_wide$diff[keep]
+
+  # --- 1. % RF better + exact binomial CI ---
+  n_total <- length(x)
+  n_rf <- sum(x)
+  binom_ci <- 100 * binom.test(n_rf, n_total)$conf.int
+
+  effect_rows[[i]] <- data.frame(
+    sim = s,
+    measure = pct_lab,
+    n = n_total,
+    estimate = 100 * n_rf / n_total,
+    ci_low = binom_ci[1],
+    ci_high = binom_ci[2]
+  )
+  i <- i + 1
+
+  # --- 2. Median paired difference + bootstrapped CI ---
+  boot_med <- numeric(B)
+  for (b in 1:B) {
+    boot_med[b] <- median(sample(d, replace = TRUE))
+  }
+  med_ci <- quantile(boot_med, probs = c(0.025, 0.975))
+
+  effect_rows[[i]] <- data.frame(
+    sim = s,
+    measure = diff_lab,
+    n = n_total,
+    estimate = median(d),
+    ci_low = unname(med_ci[1]),
+    ci_high = unname(med_ci[2])
+  )
+  i <- i + 1
+}
+
+effect_summary <- do.call(rbind, effect_rows)
+rownames(effect_summary) <- NULL
+
+# Numbers for the results text / a table
+print(effect_summary, digits = 3)
+
+rm(
+  effect_rows,
+  i,
+  s,
+  keep,
+  x,
+  d,
+  n_total,
+  n_rf,
+  binom_ci,
+  boot_med,
+  b,
+  med_ci,
+  B,
+  pairwise_rmse
+)
+
+
+# ======================================================= #
+# EFFECT SIZES ACROSS LINEARITY LEVELS: FIGURE ####
+# ======================================================= #
+
+# Uses effect_summary, pct_lab and diff_lab from the calculations section.
+
+effect_plot_df <- effect_summary
+# effect_plot_df$metric <- "RMSE\n(negative diff = RF better)" # heading strip
+effect_plot_df$sim <- factor(effect_plot_df$sim, levels = sim_levels)
+effect_plot_df$measure <- factor(
+  effect_plot_df$measure,
+  levels = c(pct_lab, diff_lab)
+)
+
+line_col <- "#2E8B57" # your green
+
+make_effect_row <- function(df, ref_y, y_lab) {
+  ggplot(df, aes(x = sim, y = estimate)) +
+    geom_hline(yintercept = ref_y, linetype = "dashed", colour = "grey50") +
+    geom_line(aes(group = 1), colour = line_col, linewidth = 0.8) +
+    geom_errorbar(
+      aes(ymin = ci_low, ymax = ci_high),
+      width = 0.15,
+      linewidth = 0.8,
+      colour = line_col
     ) +
-    labs(x = x_label, y = "Density") +
-    facet_wrap(~sim, nrow = 2) +
+    geom_point(size = 3, colour = line_col) +
+    # facet_wrap(~metric, nrow = 1) +
+    labs(x = "Simulation", y = y_lab) +
     theme_classic() +
     theme(
-      legend.position = c(0.8, 0.2),
-      legend.title = element_text(size = 11, face = "bold"),
-      legend.text = element_text(size = 10, face = "bold"),
       panel.grid = element_blank(),
       axis.line = element_line(linewidth = 0.6),
       axis.title.x = element_text(size = 12, face = "bold"),
-      axis.title.y = element_text(size = 12, face = "bold"),
-      axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-      axis.text.x = element_text(size = 12, colour = "black")
+      axis.title.y = element_text(size = 10, face = "bold"),
+      axis.text.y = element_text(size = 10, colour = "black"),
+      axis.text.x = element_text(size = 10, colour = "black"),
+      strip.text = element_text(size = 10, face = "bold", colour = "black"),
+      strip.background = element_blank()
     )
-
-  ggsave(
-    paste0("./Data/Figures/Density_Plots/", i, "_density_plot.png"),
-    plot,
-    width = 16,
-    height = 12,
-    units = "cm",
-    dpi = 300
-  )
 }
 
-test <- metrics |>
-  dplyr::select(-mae) |>
-  pivot_longer(
-    cols = c(rmse, bias, cor),
-    names_to = "metric",
+# A: % datasets RF better
+effect_left <- make_effect_row(
+  effect_plot_df[effect_plot_df$measure == pct_lab, ],
+  ref_y = 50,
+  y_lab = pct_lab
+)
+
+# B: median paired difference
+effect_right <- make_effect_row(
+  effect_plot_df[effect_plot_df$measure == diff_lab, ],
+  ref_y = 0,
+  y_lab = diff_lab
+)
+
+effect_plot <- (effect_left | effect_right) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(size = 14, face = "bold"))
+
+effect_plot
+
+ggsave(
+  "./Data/Figures/Final_figures/effect_size_trend_plot.png",
+  effect_plot,
+  width = 24,
+  height = 10,
+  units = "cm",
+  dpi = 800
+)
+
+rm(
+  effect_plot_df,
+  line_col,
+  make_effect_row,
+  effect_left,
+  effect_right,
+  diff_lab,
+  pct_lab
+)
+
+# ======================================================================================================== #
+# ======================================================================================================== #
+
+# ======================================================= #
+# RMSE DECOMPOSITION (SB / NU / LC): CALCULATIONS ####
+# ======================================================= #
+
+# MSE = SB + NU + LC  (Murphy 1988; Gauch et al. 2003)
+#   SB : squared bias          -> whole map shifted up/down
+#   NU : non-unity slope       -> map too flat (or too stretched)
+#   LC : lack of correlation   -> highs and lows in the wrong places
+# Population SDs (divide by n) are used so the three parts add up exactly to MSE.
+
+# Must be the same for the LR and RF fit of a dataset (as in the pairwise section).
+# id_col <- "mod_id"
+
+# READ IN THE RAW PROBABILITIES ####
+# -------------------------------- #
+# Check these file names match yours (only the Linear one is confirmed)
+prob_files <- c(
+  "Linear" = "./Data/Final_data/Linear_probability_comparison.csv",
+  "Semi-Linear" = "./Data/Final_data/Semi_non_linear_probability_comparison.csv",
+  "Non-Linear" = "./Data/Final_data/Non_linear_probability_comparison.csv"
+)
+
+probs <- data.frame()
+
+for (s in names(prob_files)) {
+  tmp <- read.csv(prob_files[[s]])
+  tmp$sim <- s
+  probs <- rbind(probs, tmp)
+}
+
+rm(s, tmp)
+
+
+# COMPONENTS PER DATASET PER MODEL ####
+# ----------------------------------- #
+decomp <- probs |>
+  tidyr::pivot_longer(
+    cols = c(lr_p, rf_p),
+    names_to = "mod_type",
+    values_to = "pred"
+  ) |>
+  dplyr::mutate(
+    mod_type = dplyr::if_else(
+      mod_type == "rf_p",
+      "Random Forest",
+      "Logistic Regression"
+    )
+  ) |>
+  dplyr::group_by(sim, mod_id, mod_type) |>
+  dplyr::summarise(
+    mse = mean((pred - true_p)^2),
+    bias = mean(pred - true_p), # signed: + = over-predicts
+    r = cor(pred, true_p),
+    sd_p = sqrt(mean((pred - mean(pred))^2)),
+    sd_t = sqrt(mean((true_p - mean(true_p))^2)),
+    .groups = "drop"
+  ) |>
+  dplyr::mutate(
+    rmse = sqrt(mse),
+    SB = bias^2,
+    NU = (sd_p - r * sd_t)^2,
+    LC = sd_t^2 * (1 - r^2),
+    # Slope of truth on predictions: >1 = too FLAT, <1 = too STRETCHED, 1 = right spread
+    slope = r * sd_t / sd_p,
+    check = mse - (SB + NU + LC) # should be ~0
+  )
+
+decomp$sim <- factor(decomp$sim, levels = sim_order)
+
+cat("Max decomposition error (should be ~0):", max(abs(decomp$check)), "\n")
+
+
+# SUMMARY TABLE ####
+# ---------------- #
+# Means add up (mean MSE = mean SB + mean NU + mean LC), so they can be stacked.
+decomp_summary <- decomp |>
+  dplyr::group_by(sim, mod_type) |>
+  dplyr::summarise(
+    n = dplyr::n(),
+    mean_mse = mean(mse),
+    mean_SB = mean(SB),
+    mean_NU = mean(NU),
+    mean_LC = mean(LC),
+    pct_SB = 100 * mean(SB) / mean(mse), # share of the stacked bar
+    pct_NU = 100 * mean(NU) / mean(mse),
+    pct_LC = 100 * mean(LC) / mean(mse),
+    median_bias = median(bias),
+    median_r = median(r),
+    median_slope = median(slope),
+    .groups = "drop"
+  ) |>
+  dplyr::arrange(sim, mod_type)
+
+print(as.data.frame(decomp_summary), digits = 3)
+
+
+# ======================================================= #
+# RMSE DECOMPOSITION: FIGURE ####
+# ======================================================= #
+
+# Absolute values: stacked mean MSE per model, one panel per simulation
+comp_labels <- c(
+  "mean_SB" = "Squared bias (SB)",
+  "mean_NU" = "Non-unity slope (NU)",
+  "mean_LC" = "Lack of correlation (LC)"
+)
+
+decomp_long <- decomp_summary |>
+  dplyr::select(sim, mod_type, mean_SB, mean_NU, mean_LC) |>
+  tidyr::pivot_longer(
+    cols = c(mean_SB, mean_NU, mean_LC),
+    names_to = "component",
     values_to = "value"
   ) |>
-  mutate(
-    metric = case_when(
-      metric == "rmse" ~ "RMSE",
-      metric == "bias" ~ "Bias",
-      metric == "cor" ~ "Correlation"
-    ),
-    metric = factor(metric, levels = c("RMSE", "Bias", "Correlation")),
-    sim = factor(sim, levels = c("Linear", "Semi-Linear", "Non-Linear"))
-  ) |>
-  ggplot(aes(x = value, colour = mod_type)) +
-  geom_density(linewidth = 1.2, key_glyph = "path") +
-  # geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7, show.legend = FALSE) +
-  scale_color_manual(
-    name = "Model",
+  dplyr::mutate(
+    # rev() puts SB on top of the stack, LC at the bottom
+    component = factor(comp_labels[component], levels = rev(comp_labels))
+  )
+
+decomp_plot <- ggplot(
+  decomp_long,
+  aes(x = mod_type, y = value, fill = component)
+) +
+  geom_col(width = 0.6) +
+  facet_wrap(~sim, nrow = 1) +
+  scale_fill_manual(
+    name = NULL,
     values = c(
-      "Random Forest" = "#1B3A5C",
-      "Logistic Regression" = "#3f8d5d"
+      "Squared bias (SB)" = "#1b1617",
+      "Non-unity slope (NU)" = "#143e4f",
+      "Lack of correlation (LC)" = "#626c08"
+    )
+    # breaks = comp_labels # legend in SB, NU, LC order
+  ) +
+  scale_x_discrete(
+    labels = c(
+      "Logistic Regression" = "LR",
+      "Random Forest" = "RF"
     )
   ) +
-  labs(x = NULL, y = "Density") +
-  # facet_wrap(metric ~ sim, scales = "free") +
-  facet_grid2(
-    metric ~ sim,
-    scales = "free",
-    independent = "all",
-    axes = "all"
-  ) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Model", y = "Mean MSE") +
   theme_classic() +
   theme(
-    # legend.position = c(0.8, 0.2),
-    legend.position = "none",
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
+    legend.position = "bottom",
+    legend.text = element_text(size = 10),
     axis.line = element_line(linewidth = 0.6),
     axis.title.x = element_text(size = 12, face = "bold"),
     axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, colour = "black"),
-    strip.text = element_text(size = 11, face = "bold", colour = "black")
-  )
-test
-
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# ===================== #
-# PAIRED WILCOXON TEST: ####
-# ===================== #
-
-# Create a data frame to hold the results of the paired Wilcoxon tests and rank-biserial correlations
-results_within <- data.frame(
-  metric = character(),
-  sim = character(),
-  n_pairs = integer(),
-  wilcoxon_p = numeric(),
-  hodges_lehmann = numeric(), # paired median difference (RF - LR), in original units
-  rank_biserial_r = numeric(),
-  rb_ci_low = numeric(),
-  rb_ci_high = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (m in metric_names) {
-  df <- wide_list[[m]]
-
-  for (s in sim_levels) {
-    sub <- df[df$sim == s, ]
-
-    wt <- wilcox.test(sub$rf_val, sub$lr_val, paired = TRUE, conf.int = TRUE)
-    rb <- rank_biserial(sub$rf_val, sub$lr_val, paired = TRUE)
-
-    results_within <- rbind(
-      results_within,
-      data.frame(
-        metric = m,
-        sim = s,
-        n_pairs = nrow(sub),
-        wilcoxon_p = wt$p.value,
-        hodges_lehmann = unname(wt$estimate),
-        rank_biserial_r = rb$r_rank_biserial,
-        rb_ci_low = rb$CI_low,
-        rb_ci_high = rb$CI_high
-      )
-    )
-  }
-}
-
-# Benjamini-Hochberg correction across the 15 tests (per metric, or across all —
-# adjust the grouping below to whichever scope you decide on)
-results_within$wilcoxon_p_adj <- p.adjust(
-  results_within$wilcoxon_p,
-  method = "BH"
-)
-
-print(results_within)
-
-rm(m, df, s, sub, wt, rb)
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# =============================== #
-# JONCKHEERE-TERPSTRA TREND TEST: ####
-# =============================== #
-
-results_trend <- data.frame(
-  metric = character(),
-  jt_statistic = numeric(),
-  jt_p = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (m in metric_names) {
-  cat("Performing Jonckheere-Terpstra test for metric: ", m, "\n")
-
-  dat <- wide_list[[m]]
-  dat$sim <- factor(dat$sim, levels = sim_levels, ordered = TRUE)
-
-  jt <- JonckheereTerpstraTest(
-    dat$diff,
-    dat$sim,
-    alternative = "two.sided",
-    nperm = 10000
+    axis.text.y = element_text(size = 10, colour = "black"),
+    axis.text.x = element_text(size = 10, colour = "black"),
+    strip.text = element_text(size = 11, face = "bold", colour = "black"),
+    strip.background = element_blank()
   )
 
-  results_trend <- rbind(
-    results_trend,
-    data.frame(
-      metric = m,
-      jt_statistic = unname(jt$statistic),
-      jt_p = jt$p.value
-    )
-  )
-}
-
-print(results_trend)
-
-results_trend_by_model <- data.frame(
-  metric = character(),
-  model = character(),
-  jt_statistic = numeric(),
-  jt_p = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (m in metric_names) {
-  dat <- wide_list[[m]]
-  dat$sim <- factor(dat$sim, levels = sim_levels, ordered = TRUE)
-
-  for (mod in c("rf_val", "lr_val")) {
-    cat(sprintf(
-      "JT trend test for %s (%s), across Linear < Semi-Linear < Non-Linear\n",
-      mod,
-      m
-    ))
-
-    jt <- JonckheereTerpstraTest(
-      dat[[mod]],
-      dat$sim,
-      alternative = "two.sided",
-      nperm = 10000
-    )
-
-    results_trend_by_model <- rbind(
-      results_trend_by_model,
-      data.frame(
-        metric = m,
-        model = mod,
-        jt_statistic = unname(jt$statistic),
-        jt_p = jt$p.value
-      )
-    )
-  }
-}
-
-print(results_trend_by_model)
-
-results_tau <- data.frame(
-  metric = character(),
-  model = character(),
-  tau = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (m in metric_names) {
-  dat <- wide_list[[m]]
-  dat$sim <- factor(dat$sim, levels = sim_levels, ordered = TRUE)
-
-  for (mod in c("rf_val", "lr_val")) {
-    kt <- cor.test(dat[[mod]], as.numeric(dat$sim), method = "kendall")
-
-    results_tau <- rbind(
-      results_tau,
-      data.frame(metric = m, model = mod, tau = unname(kt$estimate))
-    )
-  }
-}
-
-print(results_tau)
-
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# ============= #
-# OVERLAP TEST: ####
-# ============= #
-
-results_overlap <- data.frame(
-  metric = character(),
-  sim = character(),
-  overlap_estimate = numeric(),
-  overlap_ci_low = numeric(),
-  overlap_ci_high = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (m in metric_names) {
-  dat <- wide_list[[m]]
-
-  for (s in sim_levels) {
-    sub <- dat[dat$sim == s, ]
-    ov_input <- list(LR = sub$lr_val, RF = sub$rf_val)
-
-    ov_est <- overlap(ov_input)$OV
-    boot_out <- boot.overlap(ov_input, B = 1000)
-    ci <- quantile(as.vector(boot_out$OVboot_dist), probs = c(0.025, 0.975))
-
-    results_overlap <- rbind(
-      results_overlap,
-      data.frame(
-        metric = m,
-        sim = s,
-        overlap_estimate = ov_est,
-        overlap_ci_low = unname(ci[1]),
-        overlap_ci_high = unname(ci[2])
-      )
-    )
-  }
-}
-
-print(results_overlap)
-
-rm(m, dat, s, sub, ov_input, ov_est, boot_out, ci)
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# BOXPLOTS: ####
-# ========= #
-
-# RMSE plot:
-# ---------- #
-
-rmse_bp <- ggplot(metrics, aes(x = sim, y = rmse, fill = mod_type)) +
-  geom_boxplot() +
-  labs(
-    x = NULL,
-    y = "RMSE",
-    fill = "Model Type"
-  ) +
-  scale_fill_manual(
-    values = c("Logistic Regression" = "#535E31", "Random Forest" = "#A87B38")
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = c(0.2, 0.82),
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 1),
-    axis.title.x = element_text(size = 12, face = "bold"),
-    axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, face = "bold", colour = "black")
-  )
-
-rmse_bp
+decomp_plot
 
 ggsave(
-  "./Data/Figures/Boxplots/RMSE_boxplot.png",
-  rmse_bp,
-  width = 16,
+  "./Data/Figures/Final_figures/rmse_decomposition_plot.png",
+  decomp_plot,
+  width = 20,
   height = 12,
   units = "cm",
-  dpi = 300
+  dpi = 800
 )
 
+rm(prob_files, comp_labels, decomp_long, id_col)
 
-# Bias plot:
-# ---------- #
-
-bias_bp <- ggplot(metrics, aes(x = sim, y = bias, fill = mod_type)) +
-  geom_boxplot() +
-  labs(
-    x = NULL,
-    y = "Bias",
-    fill = "Model Type"
-  ) +
-  scale_fill_manual(
-    values = c("Logistic Regression" = "#535E31", "Random Forest" = "#A87B38")
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = c(0.83, 0.82),
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 1),
-    axis.title.x = element_text(size = 12, face = "bold"),
-    axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, face = "bold", colour = "black")
-  )
-
-bias_bp
-
-ggsave(
-  "./Data/Figures/Boxplots/Bias_boxplot.png",
-  bias_bp,
-  width = 16,
-  height = 12,
-  units = "cm",
-  dpi = 300
-)
-
-# Correlation plot:
-# ----------------- #
-
-cor_bp <- ggplot(metrics, aes(x = sim, y = cor, fill = mod_type)) +
-  geom_boxplot() +
-  labs(
-    x = NULL,
-    y = "Correlation",
-    fill = "Model Type"
-  ) +
-  scale_fill_manual(
-    values = c("Logistic Regression" = "#535E31", "Random Forest" = "#A87B38")
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = c(0.2, 0.2),
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 1),
-    axis.title.x = element_text(size = 12, face = "bold"),
-    axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, face = "bold", colour = "black")
-  )
-
-cor_bp
-
-ggsave(
-  "./Data/Figures/Boxplots/Correlation_boxplot.png",
-  cor_bp,
-  width = 16,
-  height = 12,
-  units = "cm",
-  dpi = 300
-)
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-# SMALL BOXPLOTS: ####
-# ========= #
-
-# RMSE plot:
-# ---------- #
-
-rmse_bp <- ggplot(metrics, aes(x = mod_type, y = rmse, fill = sim)) +
-  geom_boxplot(
-    median.linewidth = 0.4,
-    box.linewidth = 0.4,
-    outlier.size = 0.3,
-    colour = "black"
-  ) +
-  labs(
-    x = NULL,
-    y = "RMSE"
-  ) +
-  scale_fill_manual(
-    values = c(
-      "Linear" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-    )
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = "none",
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 0.6),
-    axis.title.y = element_text(size = 10, face = "bold"),
-    axis.text.y = element_text(size = 9, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 9, face = "bold", colour = "black")
-  )
-
-rmse_bp
-
-ggsave(
-  "./Data/Figures/Boxplots/RMSE_boxplot_model_s.png",
-  rmse_bp,
-  width = 8,
-  height = 6,
-  units = "cm",
-  dpi = 300
-)
-
-
-# Bias plot:
-# ---------- #
-
-bias_bp <- ggplot(metrics, aes(x = mod_type, y = bias, fill = sim)) +
-  geom_boxplot(
-    median.linewidth = 0.4,
-    box.linewidth = 0.4,
-    outlier.size = 0.3,
-    colour = "black"
-  ) +
-  labs(
-    x = NULL,
-    y = "Bias"
-  ) +
-  scale_fill_manual(
-    values = c(
-      "Linear" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-    )
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = "none",
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 0.6),
-    axis.title.y = element_text(size = 10, face = "bold"),
-    axis.text.y = element_text(size = 9, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 9, face = "bold", colour = "black")
-  )
-
-bias_bp
-
-ggsave(
-  "./Data/Figures/Boxplots/Bias_boxplot_model_s.png",
-  bias_bp,
-  width = 8,
-  height = 6,
-  units = "cm",
-  dpi = 300
-)
-
-# Correlation plot:
-# ----------------- #
-
-cor_bp <- ggplot(metrics, aes(x = mod_type, y = cor, fill = sim)) +
-  geom_boxplot(
-    median.linewidth = 0.4,
-    box.linewidth = 0.4,
-    outlier.size = 0.3,
-    colour = "black"
-  ) +
-  labs(
-    x = NULL,
-    y = "Correlation"
-  ) +
-  scale_fill_manual(
-    values = c(
-      "Linear" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-    )
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = "none",
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 0.6),
-    axis.title.y = element_text(size = 10, face = "bold"),
-    axis.text.y = element_text(size = 9, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 9, face = "bold", colour = "black")
-  )
-
-cor_bp
-
-ggsave(
-  "./Data/Figures/Boxplots/Correlation_boxplot_model_s.png",
-  cor_bp,
-  width = 8,
-  height = 6,
-  units = "cm",
-  dpi = 300
-)
-
-cor_bp <- ggplot(metrics, aes(x = mod_type, y = cor, fill = sim)) +
-  geom_boxplot(
-    median.linewidth = 0.4,
-    box.linewidth = 0.4,
-    outlier.size = 0.3,
-    colour = "black"
-  ) +
-  labs(
-    x = NULL,
-    y = "Correlation",
-    fill = "Level of Linearity"
-  ) +
-  scale_fill_manual(
-    values = c(
-      "Linear" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-    )
-  ) +
-  theme_minimal() +
-  theme(
-    legend.position = "right",
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 0.6),
-    axis.title.y = element_text(size = 10, face = "bold"),
-    axis.text.y = element_text(size = 9, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 9, face = "bold", colour = "black")
-  )
-
-cor_bp
-
-legend <- get_legend(cor_bp)
-plot(legend)
-
-ggsave(
-  "./Data/Figures/Boxplots/legend_sims.png",
-  legend,
-  width = 8,
-  height = 6,
-  units = "cm",
-  dpi = 300
-)
-
-# ======================================================================================================== #
-# ======================================================================================================== #
-
-{
-  # ---- Editable style parameters ----
-  line_thickness_curves <- 2.5 # thickness of the LR/RF density outlines
-  line_thickness_axis <- 1 # thickness of the x and y axis lines
-  font_size_axis_title <- 20 # size of the x-axis title text
-  font_size_axis_text <- 18 # size of the axis tick label text
-  overlap_fill_color <- "#34a0a4" # color of the shaded overlap region
-
-  # ---- Compute the two densities manually ----
-  # (assumes `metrics` has columns `rmse` and `mod_type`, with mod_type levels
-  #  "Logistic Regression" and "Random Forest")
-  dens_l <- density(metrics$rmse[
-    metrics$sim == "Linear" & metrics$mod_type == "Logistic Regression"
-  ])
-  dens_sl <- density(metrics$rmse[
-    metrics$sim == "Semi-Linear" & metrics$mod_type == "Logistic Regression"
-  ])
-  dens_nl <- density(metrics$rmse[
-    metrics$sim == "Non-Linear" & metrics$mod_type == "Logistic Regression"
-  ])
-
-  # Put both curves on a common, shared x-grid so they can be compared point-by-point
-  x_common <- seq(
-    min(dens_l$x, dens_sl$x, dens_nl$x),
-    max(dens_l$x, dens_sl$x, dens_nl$x),
-    length.out = 512
-  )
-
-  y_l <- approx(dens_l$x, dens_l$y, xout = x_common, rule = 2)$y
-  y_sl <- approx(dens_sl$x, dens_sl$y, xout = x_common, rule = 2)$y
-  y_nl <- approx(dens_nl$x, dens_nl$y, xout = x_common, rule = 2)$y
-
-  # Overlap = the lower of the two densities at each x value
-  overlap_df <- data.frame(
-    x = x_common,
-    y_overlap = pmin(y_l, y_sl, y_nl)
-  )
-
-  # Long-format data frame for the two outline curves
-  curve_df <- data.frame(
-    x = rep(x_common, 2),
-    y = c(y_l, y_sl, y_nl),
-    sim = rep(
-      c("Linear", "Semi-Linear", "Non-Linear"),
-      each = length(x_common)
-    )
-  )
-
-  # ---- Build the plot ----
-  rmse_plot <- ggplot() +
-    # geom_ribbon(
-    #   data = overlap_df,
-    #   aes(x = x, ymin = 0, ymax = y_overlap),
-    #   fill = "#34a0a4",
-    #   color = NA
-    # ) +
-    geom_line(
-      data = curve_df,
-      aes(x = x, y = y, color = sim),
-      linewidth = line_thickness_curves
-    ) +
-    scale_color_manual(
-      values = c("Logistic Regression" = "#3f8d5d", "Random Forest" = "#1B3A5C")
-    ) +
-    scale_x_continuous(expand = c(0, 0)) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-    labs(x = NULL, y = NULL) +
-    theme_minimal() +
-    theme(
-      legend.position = "none",
-      panel.grid = element_blank(),
-      axis.line = element_line(linewidth = line_thickness_axis),
-      axis.title.x = element_text(size = font_size_axis_title, face = "bold"),
-      axis.title.y = element_blank(),
-      axis.text = element_text(size = font_size_axis_text, face = "bold"),
-      panel.background = element_blank(),
-      plot.background = element_blank()
-    )
-
-  rmse_plot
-}
-
-
-densityPlot(
-  metrics$rmse[metrics$mod_type == "Random Forest"] ~ metrics$sim[
-    metrics$mod_type == "Random Forest"
-  ],
-  legend = list(title = "Simulation"),
-  xlab = "RMSE",
-  lwd = 4,
-  grid = FALSE
-)
-
-?densityPlot
-
-
-rf_data <- metrics[metrics$mod_type == "Logistic Regression", ]
-
-ggplot(rf_data, aes(x = rmse, color = sim)) +
-  geom_density(linewidth = 1.2) +
-  geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7) +
-  scale_color_manual(
-    name = "Simulation",
-    values = c(
-      "Linear" = "#6a040f",
-      # "Random Forest" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-      # "Logistic Regression" = "#faa307"
-    )
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic()
-
-rf_data <- metrics[metrics$sim == "Non-Linear", ]
-
-ggplot(rf_data, aes(x = rmse, color = mod_type)) +
-  geom_density(linewidth = 1.2, key_glyph = "path") +
-  geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7, show.legend = FALSE) +
-  scale_color_manual(
-    name = "Model",
-    values = c(
-      # "Linear" = "#6a040f",
-      "Random Forest" = "#6a040f",
-      # "Semi-Linear" = "#dc2f02",
-      # "Non-Linear" = "#faa307"
-      "Logistic Regression" = "#faa307"
-    )
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic()
-
-
-rmse <- wide_list[["rmse"]]
-
-idk <- ggplot(rmse, aes(x = diff, colour = sim)) +
-  geom_density(linewidth = 1.2, key_glyph = "path") +
-  geom_rug(sides = "b", linewidth = 0.5, alpha = 0.7, show.legend = FALSE) +
-  geom_vline(xintercept = 0, colour = "black", linewidth = 0.8) +
-  scale_color_manual(
-    name = "Model",
-    values = c(
-      "Linear" = "#6a040f",
-      "Semi-Linear" = "#dc2f02",
-      "Non-Linear" = "#faa307"
-    )
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic() +
-  theme(
-    # legend.position = c(0.2, 0.2),
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 1),
-    axis.title.x = element_text(size = 12, face = "bold"),
-    axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, colour = "black")
-  )
-
-idk
-
-ggsave(
-  paste0("./Data/Figures/Density_Plots/rmse_diff_density_plot.png"),
-  plot = idk,
-  width = 16,
-  height = 12,
-  units = "cm",
-  dpi = 300
-)
-
-
-for (s in sim_levels) {
-  rmse <- wide_list[["rmse"]] |>
-    filter(sim == s)
-
-  plot <- ggplot(rmse, aes(x = diff)) +
-    geom_density(colour = "#dc2f02", linewidth = 1.2, key_glyph = "path") +
-    geom_vline(xintercept = 0, colour = "black", linewidth = 0.8) +
-    geom_rug(
-      sides = "b",
-      linewidth = 0.5,
-      alpha = 0.7,
-      show.legend = FALSE,
-      colour = "#dc2f02"
-    ) +
-    labs(x = "RMSE", y = "Density") +
-    theme_classic() +
-    theme(
-      # legend.position = c(0.2, 0.2),
-      legend.title = element_text(size = 11, face = "bold"),
-      legend.text = element_text(size = 10, face = "bold"),
-      panel.grid = element_blank(),
-      axis.line = element_line(linewidth = 1),
-      axis.title.x = element_text(size = 12, face = "bold"),
-      axis.title.y = element_text(size = 12, face = "bold"),
-      axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-      axis.text.x = element_text(size = 12, colour = "black")
-    )
-
-  ggsave(
-    paste0("./Data/Figures/Density_Plots/rmse_diff_density_plot_", s, ".png"),
-    plot,
-    width = 16,
-    height = 12,
-    units = "cm",
-    dpi = 300
-  )
-}
-
-
-rmse <- wide_list[["rmse"]] |>
-  filter(sim == "Non-Linear")
-
-ggplot(rmse, aes(x = diff)) +
-  geom_density(colour = "#dc2f02", linewidth = 1.2, key_glyph = "path") +
-  geom_vline(xintercept = 0, colour = "black", linewidth = 0.8) +
-  geom_rug(
-    sides = "b",
-    linewidth = 0.5,
-    alpha = 0.7,
-    show.legend = FALSE,
-    colour = "#dc2f02"
-  ) +
-  labs(x = "RMSE", y = "Density") +
-  theme_classic() +
-  theme(
-    # legend.position = c(0.2, 0.2),
-    legend.title = element_text(size = 11, face = "bold"),
-    legend.text = element_text(size = 10, face = "bold"),
-    panel.grid = element_blank(),
-    axis.line = element_line(linewidth = 1),
-    axis.title.x = element_text(size = 12, face = "bold"),
-    axis.title.y = element_text(size = 12, face = "bold"),
-    axis.text.y = element_text(size = 10, col = "black", colour = "black"),
-    axis.text.x = element_text(size = 12, colour = "black")
-  )
-
-
-rmse <- wide_list[["rmse"]] |>
-  filter(sim == "Semi-Linear")
-
-rf_better <- (nrow(rmse[rmse$diff < 0, ]) / nrow(rmse)) * 100
-lr_better <- (nrow(rmse[rmse$diff > 0, ]) / nrow(rmse)) * 100
-
-rf_better
-lr_better
-
-# ======================================================================================================== #
 # ======================================================================================================== #
