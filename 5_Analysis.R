@@ -153,9 +153,9 @@ p_overlap
 ggsave(
   "./Data/Figures/Final_figures/overlap_rmse_plot.png",
   p_overlap,
-  width = 14,
-  height = 5,
-  dpi = 300
+  width = 13.97,
+  height = 6.35,
+  dpi = 800
 )
 
 rm(s, x_lim, model_cols, overlap_plots)
@@ -186,14 +186,8 @@ rm(s, x_lim, model_cols, overlap_plots)
 
   rmse_wide <- merge(lr_rmse, rf_rmse, by = c("sim", "sim_mod_id"))
 
-  if (nrow(rmse_wide) != nrow(lr_rmse) || nrow(rmse_wide) != nrow(rf_rmse)) {
-    warning(
-      "Not every dataset has both an LR and RF fit - check sim_mod_id pairing"
-    )
-  }
-
-  rmse_wide$diff <- rmse_wide$rf_val - rmse_wide$lr_val
-  rmse_wide$rf_better <- rmse_wide$diff < 0
+  rmse_wide$diff <- rmse_wide$lr_val - rmse_wide$rf_val
+  rmse_wide$rf_better <- rmse_wide$diff > 0
 }
 
 pairwise_rmse <- data.frame(
@@ -208,7 +202,6 @@ pairwise_rmse <- data.frame(
 
 for (s in sim_levels) {
   x <- rmse_wide$rf_better[rmse_wide$sim == s]
-  x <- x[!is.na(x)]
 
   n_total <- length(x)
   n_rf <- sum(x)
@@ -385,8 +378,8 @@ effect_plot
 ggsave(
   "./Data/Figures/Final_figures/effect_size_trend_plot.png",
   effect_plot,
-  width = 24,
-  height = 10,
+  width = 13.97,
+  height = 8.75,
   units = "cm",
   dpi = 800
 )
@@ -564,8 +557,8 @@ decomp_plot
 ggsave(
   "./Data/Figures/Final_figures/rmse_decomposition_plot.png",
   decomp_plot,
-  width = 20,
-  height = 12,
+  width = 13.97,
+  height = 9,
   units = "cm",
   dpi = 800
 )
@@ -573,3 +566,67 @@ ggsave(
 rm(prob_files, comp_labels, decomp_long, id_col)
 
 # ======================================================================================================== #
+# ======================================================================================================== #
+
+# ============================ #
+# SUMMARY STATISTICS: TABLE ####
+# ============================ #
+
+median_stats <- metrics |>
+  dplyr::group_by(sim, mod_type) |>
+  dplyr::summarise(
+    median_rmse = median(rmse),
+    q1_rmse = quantile(rmse, 0.25),
+    q3_rmse = quantile(rmse, 0.75),
+    median_bias = median(bias),
+    q1_bias = quantile(bias, 0.25),
+    q3_bias = quantile(bias, 0.75),
+    median_cor = median(cor),
+    q1_cor = quantile(cor, 0.25),
+    q3_cor = quantile(cor, 0.75),
+    .groups = "drop"
+  )
+
+median_stats
+
+
+mean_stats <- metrics |>
+  dplyr::group_by(sim, mod_type) |>
+  dplyr::summarise(
+    mean_rmse = mean(rmse),
+    sd_rmse = sd(rmse),
+    mean_bias = mean(bias),
+    sd_bias = sd(bias),
+    mean_cor = mean(cor),
+    sd_cor = sd(cor),
+    .groups = "drop"
+  )
+
+mean_stats
+
+
+mean_stats <- metrics |>
+  dplyr::mutate(
+    cor_z = atanh(pmin(pmax(cor, -0.999999), 0.999999))
+  ) |>
+  dplyr::group_by(sim, mod_type) |>
+  dplyr::summarise(
+    mean_rmse = mean(rmse),
+    sd_rmse = sd(rmse),
+    mean_bias = mean(bias),
+    sd_bias = sd(bias),
+    mean_cor = mean(cor), # plain mean, kept for comparison
+    sd_cor = sd(cor),
+    mean_z = mean(cor_z),
+    sd_z = sd(cor_z),
+    .groups = "drop"
+  ) |>
+  dplyr::mutate(
+    mean_cor_fz = tanh(mean_z), # Fisher-z mean on the r scale
+    cor_lo = tanh(mean_z - sd_z), # back-transformed ±1 SD band
+    cor_hi = tanh(mean_z + sd_z),
+    cor_diff = mean_cor_fz - mean_cor # how much the choice matters
+  ) |>
+  dplyr::select(-mean_z, -sd_z)
+
+mean_stats
