@@ -97,55 +97,37 @@ rm(s, sub, lr_rmse, rf_rmse, ov_input, ov_est, boot_out, ci)
 
 sim_order <- c("Linear", "Semi-Linear", "Non-Linear")
 
-# Headings: simulation name + overlap estimate [95% CI] as %
-ov_lab <- paste0(
-  results_overlap$sim,
-  "\n(OV = ",
-  sprintf("%.1f", results_overlap$overlap_estimate * 100),
-  "% [",
-  sprintf("%.1f", results_overlap$overlap_ci_low * 100),
-  ", ",
-  sprintf("%.1f", results_overlap$overlap_ci_high * 100),
-  "%])"
-)
-names(ov_lab) <- results_overlap$sim
-
-x_lim <- range(metrics$rmse, na.rm = TRUE) # same x-axis for every panel
-
 model_cols <- c(
   "Logistic Regression" = "#3A8C5C",
   "Random Forest" = "#1F3A5F"
 )
 
-overlap_plots <- list()
+# Same x-axis for every panel, rounded out to the nearest 0.05
+x_lim <- range(metrics$rmse, na.rm = TRUE)
+x_lim <- c(floor(x_lim[1] * 20) / 20, ceiling(x_lim[2] * 20) / 20)
 
-for (s in sim_order) {
-  overlap_plots[[s]] <- ggplot(
-    metrics[metrics$sim == s, ],
-    aes(x = rmse, colour = mod_type)
-  ) +
-    geom_density(linewidth = 1.2, key_glyph = "path") +
-    scale_x_continuous(limits = x_lim) +
-    scale_colour_manual(values = model_cols, name = "Model") +
-    labs(title = ov_lab[s], x = "RMSE", y = "Density") +
-    theme_classic(base_size = 14) +
-    theme(
-      plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
-      axis.title = element_text(face = "bold"),
-      axis.text = element_text(colour = "black"),
-      axis.line = element_line(linewidth = 0.8),
-      legend.title = element_text(face = "bold"),
-      legend.text = element_text(face = "bold")
-    )
-}
+plot_dat <- metrics
+plot_dat$sim <- factor(plot_dat$sim, levels = sim_order)
 
-p_overlap <- wrap_plots(overlap_plots, nrow = 1) +
-  plot_layout(guides = "collect") +
-  plot_annotation(tag_levels = "A") &
+p_overlap <- ggplot(plot_dat, aes(x = rmse, colour = mod_type)) +
+  geom_density(linewidth = 1.2, key_glyph = "path") +
+  facet_wrap(~sim, nrow = 1) +
+  scale_x_continuous(limits = x_lim, breaks = seq(0.1, 0.3, by = 0.1)) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  scale_colour_manual(values = model_cols, name = "Model") +
+  labs(x = "RMSE", y = "Density") +
+  theme_classic(base_size = 12) +
   theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold", size = 12),
+    panel.spacing = unit(0.6, "cm"),
+    axis.title = element_text(face = "bold"),
+    axis.text = element_text(colour = "black"),
+    axis.line = element_line(linewidth = 0.8),
     legend.position = "bottom",
-    plot.tag = element_text(size = 16, face = "bold"),
-    plot.margin = margin(5.5, 15, 5.5, 5.5)
+    legend.title = element_text(face = "bold"),
+    legend.text = element_text(face = "bold"),
+    plot.margin = margin(5.5, 8, 5.5, 5.5)
   )
 
 p_overlap
@@ -153,12 +135,14 @@ p_overlap
 ggsave(
   "./Data/Figures/Final_figures/overlap_rmse_plot.png",
   p_overlap,
-  width = 13.97,
-  height = 6.35,
-  dpi = 800
+  width = 15.92,
+  height = 8.5,
+  units = "cm",
+  dpi = 800,
+  bg = "white"
 )
 
-rm(s, x_lim, model_cols, overlap_plots)
+rm(x_lim, model_cols, plot_dat)
 
 
 # ======================================================================================================== #
@@ -378,8 +362,8 @@ effect_plot
 ggsave(
   "./Data/Figures/Final_figures/effect_size_trend_plot.png",
   effect_plot,
-  width = 13.97,
-  height = 8.75,
+  width = 15.92,
+  height = 9,
   units = "cm",
   dpi = 800
 )
@@ -483,8 +467,6 @@ decomp_summary <- decomp |>
     pct_SB = 100 * mean(SB) / mean(mse), # share of the stacked bar
     pct_NU = 100 * mean(NU) / mean(mse),
     pct_LC = 100 * mean(LC) / mean(mse),
-    median_bias = median(bias),
-    median_r = median(r),
     median_slope = median(slope),
     .groups = "drop"
   ) |>
@@ -557,7 +539,7 @@ decomp_plot
 ggsave(
   "./Data/Figures/Final_figures/rmse_decomposition_plot.png",
   decomp_plot,
-  width = 13.97,
+  width = 15.92,
   height = 9,
   units = "cm",
   dpi = 800
