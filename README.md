@@ -21,6 +21,7 @@ This repository holds the R code for a simulation study that compares **logistic
 - [Input data](#input-data)
 - [Reproducibility notes](#reproducibility-notes)
 - [Dependencies](#dependencies)
+- [References](#references)
 - [Citation and contact](#citation-and-contact)
 - [License](#license)
 
@@ -36,12 +37,13 @@ This repository holds the R code for a simulation study that compares **logistic
 | Replicates | 200 simulated datasets per scenario |
 | Candidate locations | Pool of 20,000 locations, shared across scenarios (seed `3791`) |
 | Models | Logistic regression (scaled predictors); random forest (`ranger`, tuned over a hyperparameter grid) |
-| Primary metrics (vs. truth) | RMSE, bias, and correlation between predicted and true probabilities |
-| Secondary metrics | AUC, TSS, sensitivity, specificity |
+| Primary metric (vs. truth) | RMSE between predicted and true probabilities |
+| Error decomposition | MSE split into squared bias (SB), non-unity slope (NU) and lack of correlation (LC) |
+| Descriptive metrics | Bias and correlation with truth (summary tables); AUC, TSS, sensitivity, specificity |
 | Spatial checks | Variogram-based estimates of predictor autocorrelation range, used to set the spacing of evaluation points |
-| Model comparison | Pairwise (per-dataset) comparison of RF and LR performance; bootstrapped overlap between metric distributions |
+| Model comparison | Bootstrapped overlap index between the LR and RF RMSE distributions; pairwise (per-dataset) % of datasets where RF beat LR; median paired RMSE difference. No p-values are reported. |
 
-The primary metrics are the point of the study: they compare predictions with the known generating surface, which is only possible with simulated data. AUC and TSS are reported as well so that results can be compared with the thesis's empirical case-study chapter, where the true surface is unknown.
+RMSE against the known generating surface is the headline result, because comparing predictions with the truth is only possible with simulated data. Rather than analysing bias and correlation separately, the MSE decomposition shows *where* each model's error comes from: a shifted surface (SB), a surface that is too flat or too stretched (NU), or highs and lows in the wrong places (LC). AUC and TSS are reported so that results can be compared with the thesis's empirical case-study chapter, where the true surface is unknown.
 
 ---
 
@@ -55,7 +57,7 @@ flowchart LR
     A --> E["3.0 Spatial autocorrelation<br/>variograms, evaluation spacing"]
     E --> D
     C --> G["4.x Response plots<br/>partial response curves"]
-    D --> H["5 Cross-scenario analysis<br/>overlap, pairwise comparison"]
+    D --> H["5 Cross-scenario analysis<br/>overlap, effect sizes,<br/>MSE decomposition"]
     D --> F["Data/Final_data/<br/>Data/Figures/"]
     G --> F
     H --> F
@@ -129,7 +131,7 @@ Run the scripts in numerical order within each scenario.
 | Script | Description |
 |---|---|
 | `3.0_spatial_autocorrelation_test.R` | Estimates the range of spatial autocorrelation in the predictors. Samples raster values, fits quadratic trend surfaces, and computes original and residual variograms. Fits candidate variogram models, saves diagnostic plots, and tabulates estimated ranges and parameters. Also tests how hexagonal sampling distance affects the number of evaluation points. |
-| `3.1_Linear_analysis.R` | Rebuilds the raster stack, computes the true probability surface, and predicts surfaces from the fitted LR and RF models. Saves probability maps, extracts values at evaluation points, and writes comparison metrics. |
+| `3.1_Linear_analysis.R` | Rebuilds the raster stack, computes the true probability surface, and predicts surfaces from the fitted LR and RF models. Saves probability maps, extracts values at evaluation points, and writes the truth-comparison metrics (`Linear_truth_comparison_metrics.csv`) and the raw predicted and true probabilities (`Linear_probability_comparison.csv`). |
 | `3.2_Semi_non_linear_analysis.R` | Same workflow as `3.1`, for the semi-non-linear scenario. |
 | `3.3_Non_linear_analysis.R` | Same workflow as `3.1`, for the non-linear scenario. |
 
@@ -145,7 +147,19 @@ Run the scripts in numerical order within each scenario.
 
 | Script | Description |
 |---|---|
-| `5_Analysis.R` | Combines the truth-comparison metrics from all three scenarios. Compares RF and LR performance pairwise for each dataset and estimates bootstrapped overlap between the metric distributions. Saves density plots and boxplots to `Data/Figures/`. |
+| `5_Analysis.R` | Combines the outputs of all three scenarios and produces the final results. Runs in five sections, in this order: |
+
+The sections of `5_Analysis.R`:
+
+| Section | What it does | Output |
+|---|---|---|
+| Overlap test | Overlap index (OV) between the LR and RF RMSE distributions per scenario, with 95% CIs from 1,000 bootstrap resamples. | `overlap_rmse_plot.png`: density curves, one panel per scenario |
+| Pairwise comparison | Pairs the LR and RF fits of the same dataset and records which model had the lower RMSE. | `rmse_wide` (used by the next section) |
+| Effect sizes | Per scenario: % of datasets where RF beat LR (exact binomial 95% CI), and the median paired RMSE difference (bootstrapped 95% CI). | `effect_size_trend_plot.png`: (A) % RF better and (B) median difference across linearity levels |
+| MSE decomposition | Reads the raw predicted and true probabilities and splits each model's MSE into SB, NU and LC. Uses population SDs so the three parts add up exactly to MSE, and checks this. Also reports the slope of truth on predictions (> 1 = surface too flat). | Summary table (means and SDs, ×1000); `rmse_decomposition_plot.png`: stacked mean MSE per model and scenario |
+| Summary statistics | Mean ± SD and median (IQR) of RMSE, bias and correlation per model and scenario. Correlations are also averaged on Fisher's *z* scale as a check against the plain mean. | Tables printed to the console |
+
+All figures are saved to `Data/Figures/Final_figures/` at 15.92 cm wide and 800 dpi. Bootstrap steps use seed `3791`.
 
 ---
 
@@ -173,7 +187,8 @@ Run the scripts in numerical order within each scenario.
 ├── Gorongosa_files/         # Vector data: park boundary, rivers, lake (not tracked)
 └── Data/                    # All outputs (not tracked)
     ├── Final_data/          # RDS/CSV outputs: simulated data, models, metrics
-    ├── Figures/             # Diagnostics, variograms, maps, response plots, boxplots
+    ├── Figures/             # Diagnostics, variograms, maps, response plots
+    │   └── Final_figures/   # Thesis figures from 5_Analysis.R
     └── Cal_images/          # Calibration plots from data generation
 ```
 
@@ -198,7 +213,7 @@ The input and output folders are excluded from Git because of their size. See [I
                              ↓
                       5_Analysis.R  (all scenarios)
    ```
-   `3.0` informs the spacing of evaluation points used by the `3.x` analysis scripts. The three scenario pipelines are independent of each other. `4.x` needs only the fitted models from `2.x`. `5_Analysis.R` needs the `3.x` outputs from all three scenarios.
+   `3.0` informs the spacing of evaluation points used by the `3.x` analysis scripts. The three scenario pipelines are independent of each other. `4.x` needs only the fitted models from `2.x`. `5_Analysis.R` needs both CSV outputs (`*_truth_comparison_metrics.csv` and `*_probability_comparison.csv`) from all three `3.x` scripts. Run its sections top to bottom, because later sections use objects made by earlier ones.
 
 ---
 
@@ -223,7 +238,7 @@ The input files are available from the author on request.
 
 - **Working directory:** the scripts assume the project root is the working directory.
 - **Clean sessions:** most scripts clear the workspace and graphics device before loading packages, so each one runs standalone.
-- **Random seeds:** all three data-generation scripts use seed `3791` for the candidate location pool, so every scenario draws on the same 20,000 locations and covariate values. Parameter draws and presence/absence outcomes still differ between scenarios, because each equation uses the random number stream differently and the acceptance filters differ. Datasets are therefore **not** paired across scenarios and should be treated as independent groups in any cross-scenario comparison. Within a scenario, LR and RF are fitted to the same 200 datasets, so model results are paired per dataset.
+- **Random seeds:** all three data-generation scripts use seed `3791` for the candidate location pool, so every scenario draws on the same 20,000 locations and covariate values. Parameter draws and presence/absence outcomes still differ between scenarios, because each equation uses the random number stream differently and the acceptance filters differ. Datasets are therefore **not** paired across scenarios and should be treated as independent groups in any cross-scenario comparison. Within a scenario, LR and RF are fitted to the same 200 datasets, so model results are paired per dataset. `5_Analysis.R` also uses seed `3791` before each bootstrap, so overlap CIs and effect-size CIs are reproducible.
 - **Raw inputs:** several scripts rebuild the predictor stack from the source rasters and shapefiles, so the raw input files must stay available.
 - **File names:** some file names differ slightly between script versions. If a script can't find an input file, check the names in `Data/Final_data/`.
 - **Parallel processing:** model fitting and tuning use `doSNOW` / `parallel`. Run times depend on the number of available cores.
@@ -241,9 +256,9 @@ Developed in R. The main packages are:
 | Modelling | `ranger`, `caret`, `sdmTMB` |
 | Evaluation | `pROC` |
 | Spatial statistics | `gstat`, `spdep` |
-| Cross-scenario analysis | `effectsize`, `overlapping`, `DescTools`, `car` |
+| Cross-scenario analysis | `overlapping`, `DescTools`, `car` |
 | Parallel computing | `doSNOW`, `parallel` (base R) |
-| Visualisation | `viridis`, `cowplot`, `ggh4x` |
+| Visualisation | `viridis`, `cowplot`, `patchwork`, `ggh4x` |
 
 Install them with:
 
@@ -252,10 +267,21 @@ install.packages(c(
   "terra", "sf", "sp", "raster", "adehabitatHR",
   "tidyverse", "ranger", "caret", "sdmTMB", "pROC",
   "gstat", "spdep", "doSNOW", "viridis",
-  "effectsize", "overlapping", "DescTools", "car",
-  "cowplot", "ggh4x"
+  "overlapping", "DescTools", "car",
+  "cowplot", "patchwork", "ggh4x"
 ))
 ```
+
+---
+
+## References
+
+Methods used in `5_Analysis.R`:
+
+- Clopper, C. J. & Pearson, E. S. (1934). The use of confidence or fiducial limits illustrated in the case of the binomial. *Biometrika*, 26, 404–413.
+- Gauch, H. G., Hwang, J. T. G. & Fick, G. W. (2003). Model evaluation by comparison of model-based predictions and measured values. *Agronomy Journal*, 95, 1442–1446.
+- Murphy, A. H. (1988). Skill scores based on the mean square error and their relationships to the correlation coefficient. *Monthly Weather Review*, 116, 2417–2424.
+- Pastore, M. & Calcagnì, A. (2019). Measuring distribution similarities between samples: a distribution-free overlapping index. *Frontiers in Psychology*, 10, 1089.
 
 ---
 
