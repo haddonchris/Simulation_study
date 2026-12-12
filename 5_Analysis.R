@@ -98,8 +98,8 @@ rm(s, sub, lr_rmse, rf_rmse, ov_input, ov_est, boot_out, ci)
 sim_order <- c("Linear", "Semi-Linear", "Non-Linear")
 
 model_cols <- c(
-  "Logistic Regression" = "#3A8C5C",
-  "Random Forest" = "#1F3A5F"
+  "Logistic Regression" = "#023047",
+  "Random Forest" = "#219ebc"
 )
 
 # Same x-axis for every panel, rounded out to the nearest 0.05
@@ -305,13 +305,21 @@ rm(
 
 effect_plot_df <- effect_summary
 # effect_plot_df$metric <- "RMSE\n(negative diff = RF better)" # heading strip
-effect_plot_df$sim <- factor(effect_plot_df$sim, levels = sim_levels)
+effect_plot_df <- effect_plot_df |>
+  mutate(
+    sim = dplyr::case_when(
+      sim == "Linear" ~ "Linear",
+      sim == "Semi-Linear" ~ "Semi-\nLinear",
+      sim == "Non-Linear" ~ "Non-\nLinear"
+    ),
+    sim = factor(sim, levels = c("Linear", "Semi-\nLinear", "Non-\nLinear"))
+  )
 effect_plot_df$measure <- factor(
   effect_plot_df$measure,
   levels = c(pct_lab, diff_lab)
 )
 
-line_col <- "#2E8B57" # your green
+line_col <- "#219ebc" # your green
 
 make_effect_row <- function(df, ref_y, y_lab) {
   ggplot(df, aes(x = sim, y = estimate)) +
@@ -460,10 +468,14 @@ decomp_summary <- decomp |>
   dplyr::group_by(sim, mod_type) |>
   dplyr::summarise(
     n = dplyr::n(),
-    mean_mse = mean(mse),
-    mean_SB = mean(SB),
-    mean_NU = mean(NU),
-    mean_LC = mean(LC),
+    mse_mean = mean(mse) * 1000,
+    mse_sd = sd(mse) * 1000,
+    mean_SB = mean(SB) * 1000,
+    SB_sd = sd(SB) * 1000,
+    mean_NU = mean(NU) * 1000,
+    NU_sd = sd(NU) * 1000,
+    mean_LC = mean(LC) * 1000,
+    LC_sd = sd(LC) * 1000,
     pct_SB = 100 * mean(SB) / mean(mse), # share of the stacked bar
     pct_NU = 100 * mean(NU) / mean(mse),
     pct_LC = 100 * mean(LC) / mean(mse),
@@ -507,11 +519,11 @@ decomp_plot <- ggplot(
   scale_fill_manual(
     name = NULL,
     values = c(
-      "Squared bias (SB)" = "#1b1617",
-      "Non-unity slope (NU)" = "#143e4f",
-      "Lack of correlation (LC)" = "#626c08"
-    )
-    # breaks = comp_labels # legend in SB, NU, LC order
+      "Squared bias (SB)" = "#023047",
+      "Non-unity slope (NU)" = "#219ebc",
+      "Lack of correlation (LC)" = "#8ecae6"
+    ),
+    breaks = unname(comp_labels) # legend in SB, NU, LC order
   ) +
   scale_x_discrete(
     labels = c(
